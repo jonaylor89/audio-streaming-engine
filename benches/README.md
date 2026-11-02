@@ -25,6 +25,18 @@ cargo bench --bench io
 cargo bench --bench processing -- passthrough
 ```
 
+## Tags-only Remuxing
+
+```bash
+cargo bench --bench processing -- tags_only
+```
+
+`tags_only::packet_copy` measures the metadata fast path; `tags_only::reencode_baseline` explicitly requests the default MP3 encoder to reproduce the previous decode/encode behavior. Both use `uploads/sample1.mp3`, identical title metadata, the processor semaphore, and blocking-task dispatch. These measure processing, not HTTP, storage, or response-cache latency.
+
+A local Apple Silicon / FFmpeg 9.0.2 release run with 30 samples measured median **0.587 ms** for packet copy versus **230.6 ms** for the re-encode baseline (about **390×** for this 32.8-second MP3). This is a fixture-specific processing result, not an end-to-end server speedup.
+
+Packet-integrity integration tests also use `ffprobe` from `FFMPEG_DIR/bin` or `PATH`, with audio passed over pipes rather than temporary files.
+
 ## Fixtures
 
 Benchmarks that hit FFmpeg use real audio files from `uploads/`:

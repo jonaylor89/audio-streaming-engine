@@ -9,12 +9,14 @@ mod io;
 pub mod metadata;
 mod pcm;
 mod pipeline;
+mod remux;
 
 pub use error::FfmpegError;
 pub use io::ChunkSink;
 pub use metadata::{extract_metadata, AudioFileMetadata};
 pub use pcm::{decode_to_pcm, PcmData};
 pub use pipeline::{AudioProcessor, OutputFormat, ProcessOptions};
+pub use remux::{remux, remux_streaming};
 
 use std::sync::Once;
 

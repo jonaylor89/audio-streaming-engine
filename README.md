@@ -88,6 +88,16 @@ Downloaded sources are cached for `processor.remote_cache_ttl_secs` (default 360
 - `custom_options` — Custom FFmpeg options
 - `tags` — Metadata tags (as `tag_NAME=VALUE`)
 
+### Tags-only Edits
+
+```sh
+curl "http://localhost:8080/unsafe/sample1.mp3?tag_title=Preview"
+```
+
+When tags are the only active change, the server copies compressed audio packets instead of decoding and re-encoding. This preserves the source codec and container, retains existing tags unless overridden, and avoids another lossy encoding pass. Explicit encoding settings, format conversions, trims, or filters still use the processing pipeline.
+
+On `/stream`, Ogg remuxes are emitted incrementally. Other tags-only formats are finalized in memory before delivery so seek-back headers (including MP3 duration/gapless information) remain correct. Like the processing pipeline, remuxing keeps the selected audio stream, not other streams such as cover art.
+
 ## Endpoints
 
 ### Preview Parameters — `/params`

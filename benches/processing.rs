@@ -104,6 +104,58 @@ mod passthrough {
     }
 }
 
+// Compare the metadata fast path with the previous decode/encode behavior.
+mod tags_only {
+    use super::*;
+
+    fn params() -> Params {
+        Params {
+            key: "sample1.mp3".into(),
+            tags: Some(std::collections::HashMap::from([(
+                "title".into(),
+                "Packet-copy preview".into(),
+            )])),
+            ..Default::default()
+        }
+    }
+
+    #[divan::bench(ignore = cfg!(codspeed))]
+    fn packet_copy(bencher: Bencher<'_, '_>) {
+        let proc = processor(1);
+        let rt = rt();
+        let params = params();
+        bencher.bench(|| {
+            rt.block_on(async {
+                black_box(
+                    proc.process(black_box(&*SAMPLE_MP3), black_box(&params))
+                        .await
+                        .unwrap(),
+                )
+            })
+        });
+    }
+
+    #[divan::bench(ignore = cfg!(codspeed))]
+    fn reencode_baseline(bencher: Bencher<'_, '_>) {
+        let proc = processor(1);
+        let rt = rt();
+        // Explicitly requesting the same encoder forces the old pipeline.
+        let params = Params {
+            codec: Some("libmp3lame".into()),
+            ..params()
+        };
+        bencher.bench(|| {
+            rt.block_on(async {
+                black_box(
+                    proc.process(black_box(&*SAMPLE_MP3), black_box(&params))
+                        .await
+                        .unwrap(),
+                )
+            })
+        });
+    }
+}
+
 mod transcode {
     use super::*;
 

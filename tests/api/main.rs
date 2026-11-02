@@ -8,4 +8,5 @@ pub mod pcm_decode;
 pub mod range_requests;
 pub mod request_coalescing;
 pub mod response_headers;
+pub mod tags_only;
 pub mod thumbnail_pipeline;

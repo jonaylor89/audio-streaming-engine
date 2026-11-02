@@ -19,6 +19,22 @@ fn is_passthrough_request(input: &AudioBuffer, params: &Params) -> bool {
 /// Check if a request is a passthrough given only the source format.
 /// Useful for deciding to stream directly from storage without buffering.
 pub fn is_passthrough_for_format(format: AudioFormat, params: &Params) -> bool {
+    can_copy_audio_packets(format, params)
+        && params.tags.as_ref().is_none_or(|tags| tags.is_empty())
+}
+
+fn is_remux_request(input: &AudioBuffer, params: &Params) -> bool {
+    input.format() != AudioFormat::Unknown
+        && params.tags.as_ref().is_some_and(|tags| !tags.is_empty())
+        && params
+            .custom_options
+            .as_ref()
+            .is_none_or(|options| options.is_empty())
+        && can_copy_audio_packets(input.format(), params)
+}
+
+/// Audio can only be packet-copied if no codec, timing or filter changes were requested.
+fn can_copy_audio_packets(format: AudioFormat, params: &Params) -> bool {
     params.format.is_none_or(|f| f == format)
         && params.codec.is_none()
         && params.sample_rate.is_none()
@@ -29,7 +45,6 @@ pub fn is_passthrough_for_format(format: AudioFormat, params: &Params) -> bool {
         && params.compression_level.is_none()
         && params.start_time.is_none()
         && params.duration.is_none()
-        && params.tags.as_ref().is_none_or(|tags| tags.is_empty())
         && collect_filters(params).is_none()
 }
 
@@ -147,7 +162,12 @@ pub async fn process_audio(input: &AudioBuffer, params: &Params) -> Result<Audio
         return Ok(input.clone());
     }
 
-    let output_format = params.format.unwrap_or(AudioFormat::Mp3);
+    let remux = is_remux_request(input, params);
+    let output_format = params.format.unwrap_or(if remux {
+        input.format()
+    } else {
+        AudioFormat::Mp3
+    });
 
     // Combine tags
     let metadata = params.tags.clone().unwrap_or_default();
@@ -165,6 +185,9 @@ pub async fn process_audio(input: &AudioBuffer, params: &Params) -> Result<Audio
 
     // Process in blocking task since FFmpeg is CPU-bound
     let processed = tokio::task::spawn_blocking(move || -> Result<Vec<u8>, ffmpeg::FfmpegError> {
+        if remux {
+            return ffmpeg::remux(input_bytes, &output_spec.format, &metadata);
+        }
         let processor = AudioProcessor::new()?;
         processor.process(ProcessOptions {
             input: input_bytes,
@@ -194,7 +217,12 @@ pub async fn process_audio_streaming(
         return Ok(Box::pin(futures::stream::once(async move { Ok(bytes) })));
     }
 
-    let output_format = params.format.unwrap_or(AudioFormat::Mp3);
+    let remux = is_remux_request(input, params);
+    let output_format = params.format.unwrap_or(if remux {
+        input.format()
+    } else {
+        AudioFormat::Mp3
+    });
     let metadata = params.tags.clone().unwrap_or_default();
     let filters = collect_filters(params);
     let output_spec = audio_format_to_output(output_format, params);
@@ -213,21 +241,25 @@ pub async fn process_audio_streaming(
     // the duration of FFmpeg processing.
     tokio::task::spawn_blocking(move || {
         let _permit = permit;
-        let result = ffmpeg::AudioProcessor::new().and_then(|processor| {
-            processor.process_streaming(
-                ffmpeg::ProcessOptions {
-                    input: input_bytes,
-                    output_format: output_spec,
-                    filters,
-                    metadata: &metadata,
-                    start_time,
-                    duration,
-                },
-                // Returns false once the receiver is dropped (client
-                // disconnected), which makes FFmpeg abort.
-                Box::new(move |chunk| tx.blocking_send(Ok(chunk)).is_ok()),
-            )
-        });
+        // Returns false once the receiver is dropped (client disconnected).
+        let sink: ffmpeg::ChunkSink = Box::new(move |chunk| tx.blocking_send(Ok(chunk)).is_ok());
+        let result = if remux {
+            ffmpeg::remux_streaming(input_bytes, &output_spec.format, &metadata, sink)
+        } else {
+            ffmpeg::AudioProcessor::new().and_then(|processor| {
+                processor.process_streaming(
+                    ffmpeg::ProcessOptions {
+                        input: input_bytes,
+                        output_format: output_spec,
+                        filters,
+                        metadata: &metadata,
+                        start_time,
+                        duration,
+                    },
+                    sink,
+                )
+            })
+        };
         if let Err(e) = result {
             tracing::error!("FFmpeg streaming error: {}", e);
             let _ = err_tx.blocking_send(Err(e.into()));
@@ -244,6 +276,108 @@ pub async fn process_audio_streaming(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Only tags and no-op filters may use remuxing; explicit encoding/timing
+    /// settings must never be silently ignored by the packet-copy path.
+    #[test]
+    fn remux_requires_unchanged_audio() {
+        let input = AudioBuffer::from_bytes_with_format(Bytes::new(), AudioFormat::Mp3);
+        let tagged = Params {
+            tags: Some(std::collections::HashMap::from([(
+                "title".into(),
+                "Preview".into(),
+            )])),
+            ..Default::default()
+        };
+        assert!(is_remux_request(&input, &tagged));
+        assert!(!is_passthrough_request(&input, &tagged));
+        assert!(!is_remux_request(&input, &Params::default()));
+        assert!(is_remux_request(
+            &input,
+            &Params {
+                speed: Some(1.0),
+                volume: Some(1.0),
+                reverse: Some(false),
+                normalize: Some(false),
+                ..tagged.clone()
+            }
+        ));
+
+        let changes = [
+            Params {
+                format: Some(AudioFormat::Wav),
+                ..tagged.clone()
+            },
+            Params {
+                codec: Some("libmp3lame".into()),
+                ..tagged.clone()
+            },
+            Params {
+                sample_rate: Some(48_000),
+                ..tagged.clone()
+            },
+            Params {
+                channels: Some(2),
+                ..tagged.clone()
+            },
+            Params {
+                bit_rate: Some(192),
+                ..tagged.clone()
+            },
+            Params {
+                bit_depth: Some(16),
+                ..tagged.clone()
+            },
+            Params {
+                quality: Some(4.0),
+                ..tagged.clone()
+            },
+            Params {
+                compression_level: Some(5),
+                ..tagged.clone()
+            },
+            Params {
+                start_time: Some(0.0),
+                ..tagged.clone()
+            },
+            Params {
+                duration: Some(1.0),
+                ..tagged.clone()
+            },
+            Params {
+                speed: Some(1.5),
+                ..tagged.clone()
+            },
+            Params {
+                volume: Some(0.5),
+                ..tagged.clone()
+            },
+            Params {
+                reverse: Some(true),
+                ..tagged.clone()
+            },
+            Params {
+                normalize: Some(true),
+                ..tagged.clone()
+            },
+            Params {
+                custom_filters: Some(vec!["anull".into()]),
+                ..tagged.clone()
+            },
+            Params {
+                custom_options: Some(vec!["-map_metadata".into()]),
+                ..tagged.clone()
+            },
+        ];
+        for params in changes {
+            assert!(
+                !is_remux_request(&input, &params),
+                "must process audio for {params:?}"
+            );
+        }
+        let unknown = AudioBuffer::from_bytes_with_format(Bytes::new(), AudioFormat::Unknown);
+        assert!(!is_remux_request(&unknown, &tagged));
+    }
 
     #[test]
     fn test_collect_filters_empty() {

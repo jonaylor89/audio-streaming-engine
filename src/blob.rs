@@ -19,11 +19,11 @@ pub enum AudioFormat {
 impl AudioFormat {
     fn from_header(data: &[u8]) -> Self {
         match data {
-            [0xFF, 0xFB, ..] => Self::Mp3,
+            [0xFF, 0xFB, ..] | [b'I', b'D', b'3', ..] => Self::Mp3,
             d if d.starts_with(b"RIFF") => Self::Wav,
             d if d.starts_with(b"fLaC") => Self::Flac,
             d if d.starts_with(b"OggS") => Self::Ogg,
-            d if d.starts_with(b"ftypM4A ") => Self::M4a,
+            d if d.get(4..8) == Some(b"ftyp") => Self::M4a,
             d if d.starts_with(b"OpusHead") => Self::Opus,
             _ => Self::Unknown,
         }

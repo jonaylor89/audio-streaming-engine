@@ -55,11 +55,15 @@ impl Seek for ReadBuffer {
 /// Write buffer for in-memory output.
 pub struct WriteBuffer {
     data: Vec<u8>,
+    pos: usize,
 }
 
 impl WriteBuffer {
     pub fn new() -> Self {
-        Self { data: Vec::new() }
+        Self {
+            data: Vec::new(),
+            pos: 0,
+        }
     }
 
     /// Pre-allocate based on an expected output size hint.
@@ -67,6 +71,7 @@ impl WriteBuffer {
     pub fn with_capacity(capacity: usize) -> Self {
         Self {
             data: Vec::with_capacity(capacity),
+            pos: 0,
         }
     }
 
@@ -77,7 +82,18 @@ impl WriteBuffer {
 
 impl Write for WriteBuffer {
     fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
-        self.data.extend_from_slice(buf);
+        let end = self.pos.checked_add(buf.len()).ok_or_else(|| {
+            std::io::Error::new(std::io::ErrorKind::InvalidInput, "write position overflow")
+        })?;
+        if self.pos == self.data.len() {
+            self.data.extend_from_slice(buf);
+        } else {
+            if end > self.data.len() {
+                self.data.resize(end, 0);
+            }
+            self.data[self.pos..end].copy_from_slice(buf);
+        }
+        self.pos = end;
         Ok(buf.len())
     }
 
@@ -89,26 +105,14 @@ impl Write for WriteBuffer {
 impl Seek for WriteBuffer {
     fn seek(&mut self, pos: SeekFrom) -> std::io::Result<u64> {
         let new_pos = match pos {
-            SeekFrom::Start(p) => p as i64,
-            SeekFrom::End(p) => self.data.len() as i64 + p,
-            SeekFrom::Current(_) => {
-                return Err(std::io::Error::new(
-                    std::io::ErrorKind::Unsupported,
-                    "SeekFrom::Current not supported for write buffer",
-                ));
-            }
+            SeekFrom::Start(p) => i128::from(p),
+            SeekFrom::End(p) => self.data.len() as i128 + i128::from(p),
+            SeekFrom::Current(p) => self.pos as i128 + i128::from(p),
         };
-        if new_pos < 0 {
-            return Err(std::io::Error::new(
-                std::io::ErrorKind::InvalidInput,
-                "seek before start",
-            ));
-        }
-        let new_pos = new_pos as usize;
-        if new_pos > self.data.len() {
-            self.data.resize(new_pos, 0);
-        }
-        Ok(new_pos as u64)
+        self.pos = usize::try_from(new_pos).map_err(|_| {
+            std::io::Error::new(std::io::ErrorKind::InvalidInput, "seek out of bounds")
+        })?;
+        Ok(self.pos as u64)
     }
 }
 
@@ -463,9 +467,10 @@ extern "C" fn write_seek_callback(opaque: *mut c_void, offset: i64, whence: c_in
     }
 
     let seek_from = match whence {
-        0 => SeekFrom::Start(offset as u64), // SEEK_SET
-        2 => SeekFrom::End(offset),          // SEEK_END
-        _ => return -1,                      // SEEK_CUR not supported for write
+        0 if offset >= 0 => SeekFrom::Start(offset as u64), // SEEK_SET
+        1 => SeekFrom::Current(offset),                     // SEEK_CUR
+        2 => SeekFrom::End(offset),                         // SEEK_END
+        _ => return -1,
     };
 
     match writer.seek(seek_from) {
@@ -478,6 +483,7 @@ extern "C" fn write_seek_callback(opaque: *mut c_void, offset: i64, whence: c_in
 /// and `StreamingOutputContext` (channel-based). This allows the pipeline to be
 /// generic over the output sink.
 pub(crate) trait OutputWrite {
+    fn format_ctx(&mut self) -> *mut AVFormatContext;
     fn add_audio_stream(&mut self, codec: *const AVCodec) -> Result<*mut AVStream, FfmpegError>;
     fn set_metadata(&mut self, key: &str, value: &str) -> Result<(), FfmpegError>;
     fn write_header(&mut self) -> Result<(), FfmpegError>;
@@ -486,6 +492,10 @@ pub(crate) trait OutputWrite {
 }
 
 impl OutputWrite for OutputContext {
+    fn format_ctx(&mut self) -> *mut AVFormatContext {
+        self.format
+    }
+
     fn add_audio_stream(&mut self, codec: *const AVCodec) -> Result<*mut AVStream, FfmpegError> {
         let stream = unsafe { avformat_new_stream(self.format, codec) };
         if stream.is_null() {
@@ -649,6 +659,10 @@ impl Drop for StreamingOutputContext {
 unsafe impl Send for StreamingOutputContext {}
 
 impl OutputWrite for StreamingOutputContext {
+    fn format_ctx(&mut self) -> *mut AVFormatContext {
+        self.format
+    }
+
     fn add_audio_stream(&mut self, codec: *const AVCodec) -> Result<*mut AVStream, FfmpegError> {
         let stream = unsafe { avformat_new_stream(self.format, codec) };
         if stream.is_null() {
@@ -727,4 +741,36 @@ extern "C" fn channel_write_seek_callback(
     }
     // Streaming output does not support seeking; MP3/OGG/Opus muxers never seek.
     -1
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Muxers patch container headers by seeking backward; writes must overwrite
+    /// that position and subsequent relative seeks must use the write cursor.
+    #[test]
+    fn buffered_writes_honor_seek_positions() {
+        let mut buffer = WriteBuffer::new();
+        buffer.write_all(b"headerbody").unwrap();
+        buffer.seek(SeekFrom::Start(0)).unwrap();
+        buffer.write_all(b"HEADER").unwrap();
+        assert_eq!(buffer.stream_position().unwrap(), 6);
+        buffer.seek(SeekFrom::End(0)).unwrap();
+        buffer.write_all(b"!").unwrap();
+        assert_eq!(buffer.into_inner(), b"HEADERbody!");
+    }
+
+    /// Seeking past EOF must zero-fill the gap on write without changing the
+    /// existing bytes; a rejected negative seek must leave the cursor intact.
+    #[test]
+    fn buffered_writes_zero_fill_gaps_and_reject_negative_seeks() {
+        let mut buffer = WriteBuffer::new();
+        buffer.write_all(b"ab").unwrap();
+        buffer.seek(SeekFrom::Start(4)).unwrap();
+        buffer.write_all(b"c").unwrap();
+        assert!(buffer.seek(SeekFrom::Current(-6)).is_err());
+        assert_eq!(buffer.stream_position().unwrap(), 5);
+        assert_eq!(buffer.into_inner(), b"ab\0\0c");
+    }
 }
