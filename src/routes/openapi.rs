@@ -21,7 +21,7 @@ use crate::streamingpath::params::Params;
         version = "1.0.0",
         contact(
             name = "Johannes Naylor",
-            email = "jonaylor89@gmail.com"
+            email = "audioengine@jnay.me"
         )
     )
 )]
@@ -153,7 +153,7 @@ pub async fn get_openapi_schema() -> impl IntoResponse {
             "version": "1.0.0",
             "contact": {
                 "name": "Johannes Naylor",
-                "email": "jonaylor89@gmail.com"
+                "email": "audioengine@jnay.me"
             }
         },
         "servers": [

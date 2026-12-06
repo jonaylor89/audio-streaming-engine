@@ -7,7 +7,7 @@ members = [
 resolver = "2"
 
 [workspace.package]
-authors = ["Johannes Naylor <me@jonaylor.com>"]
+authors = ["Johannes Naylor <audioengine@jnay.me>"]
 repository = "https://github.com/jonaylor89/audio-streaming-engine"
 
 [package]
