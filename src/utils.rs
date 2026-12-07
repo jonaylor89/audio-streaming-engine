@@ -22,9 +22,12 @@ impl AppError {
 impl IntoResponse for AppError {
     fn into_response(self) -> Response {
         tracing::error!("{:?}", self.error);
-        let body = serde_json::json!({
-            "error": self.error.to_string(),
-        });
+        let message = if self.status.is_server_error() {
+            "Internal server error".to_owned()
+        } else {
+            self.error.to_string()
+        };
+        let body = serde_json::json!({ "error": message });
         (self.status, Json(body)).into_response()
     }
 }
@@ -74,7 +77,13 @@ where
 /// Detect MIME type from raw audio bytes using magic-byte sniffing.
 pub fn sniff_content_type(buf: &[u8]) -> String {
     infer::get(buf)
-        .map(|t| t.to_string())
+        .map(|t| {
+            if t.mime_type().starts_with("audio/") {
+                t.to_string()
+            } else {
+                "application/octet-stream".into()
+            }
+        })
         .unwrap_or_else(|| "audio/mpeg".to_string())
 }
 

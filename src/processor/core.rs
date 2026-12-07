@@ -30,12 +30,16 @@ pub trait AudioProcessor: Send + Sync {
 #[derive(Debug)]
 pub struct Processor {
     semaphore: Arc<Semaphore>,
+    max_filter_ops: usize,
+    disabled_filters: Vec<String>,
 }
 
 #[async_trait]
 impl AudioProcessor for Processor {
     #[tracing::instrument(skip(self, blob, params))]
     async fn process(&self, blob: &AudioBuffer, params: &Params) -> Result<AudioBuffer> {
+        params.validate_security()?;
+        params.validate_filter_policy(self.max_filter_ops, &self.disabled_filters)?;
         let _permit = self.semaphore.acquire().await?;
         info!(params = ?params, "Processing with FFmpeg native bindings");
 
@@ -51,6 +55,8 @@ impl AudioProcessor for Processor {
         blob: &AudioBuffer,
         params: &Params,
     ) -> Result<Pin<Box<dyn Stream<Item = Result<Bytes>> + Send>>> {
+        params.validate_security()?;
+        params.validate_filter_policy(self.max_filter_ops, &self.disabled_filters)?;
         let permit = self.semaphore.clone().acquire_owned().await?;
         info!(params = ?params, "Starting streaming FFmpeg processing");
         process_audio_streaming(blob, params, permit).await
@@ -77,6 +83,8 @@ impl Processor {
 
         Self {
             semaphore: Arc::new(Semaphore::new(max_concurrent.get())),
+            max_filter_ops: config.max_filter_ops.min(32),
+            disabled_filters: config.disabled_filters,
         }
     }
 }

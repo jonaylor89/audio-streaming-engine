@@ -3,7 +3,7 @@ use crate::state::AppStateDyn;
 use crate::streamingpath::hasher::{suffix_result_storage_hasher, verify_hash};
 use crate::streamingpath::params::Params;
 use crate::streamingpath::strip_route_prefix;
-use crate::utils::{AppError, e400, e416, e500};
+use crate::utils::{AppError, e400, e401, e416, e500};
 use axum::http::{HeaderMap, HeaderValue, Response, StatusCode, header};
 use axum::{
     body::{Body, Bytes},
@@ -69,9 +69,11 @@ pub async fn cache_middleware(
         .map_err(|e| e500(eyre!("Failed to get cache: {}", e)))?;
     if let Some(buf) = cache_response {
         let request_headers = req.headers().clone();
-        let content_type = infer::get(&buf)
-            .map(|mime| mime.to_string())
-            .unwrap_or("audio/mpeg".to_string());
+        let content_type = if cache_key_prefix == META_CACHE_KEY_PREFIX {
+            "application/json".to_owned()
+        } else {
+            crate::utils::sniff_content_type(&buf)
+        };
         debug!("Cache hit key={}", cache_key);
         return build_audio_response(&request_headers, &content_type, buf);
     }
@@ -95,20 +97,29 @@ pub async fn auth_middleware(
     mut req: Request,
     next: Next,
 ) -> Result<impl IntoResponse, AppError> {
-    let path = params.to_string();
+    // Sign the exact transmitted source path and query, not a lossy reserialization.
+    let signed_path = strip_route_prefix(req.uri().path())
+        .trim_start_matches('/')
+        .split_once('/')
+        .map(|(_, path)| path)
+        .ok_or_else(|| e401(eyre!("Missing URL signature")))?;
+    let path = match req.uri().query() {
+        Some(query) => format!("{signed_path}?{query}"),
+        None => signed_path.to_owned(),
+    };
 
     let hash = strip_route_prefix(req.uri().path())
         .strip_prefix("/")
         .and_then(|s| s.split("/").next())
         .ok_or_else(|| e400(eyre!("Failed to parse URI hash")))?;
 
-    if hash != "unsafe" {
+    if hash != "unsafe" || !state.allow_unsafe_urls {
         verify_hash(
             hash.to_owned().into(),
             path.to_owned().into(),
             &state.hmac_secret,
         )
-        .map_err(|e| e400(eyre!("Failed to verify hash: {}", e)))?;
+        .map_err(|_| e401(eyre!("Invalid URL signature")))?;
     }
 
     // The `Params` extractor takes the parsed value out of the extensions;
@@ -136,7 +147,6 @@ pub(crate) fn build_audio_response(
                     format!("bytes {}-{}/{}", start, end, body.len()),
                 )
                 .header(header::CACHE_CONTROL, "no-cache")
-                .header(header::ACCESS_CONTROL_ALLOW_ORIGIN, "*")
                 .header(
                     header::CONTENT_DISPOSITION,
                     HeaderValue::from_static("inline"),
@@ -149,7 +159,6 @@ pub(crate) fn build_audio_response(
             .header(header::ACCEPT_RANGES, "bytes")
             .header(header::CONTENT_LENGTH, body.len().to_string())
             .header(header::CACHE_CONTROL, "no-cache")
-            .header(header::ACCESS_CONTROL_ALLOW_ORIGIN, "*")
             .header(
                 header::CONTENT_DISPOSITION,
                 HeaderValue::from_static("inline"),

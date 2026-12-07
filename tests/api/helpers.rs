@@ -1,7 +1,11 @@
+//! Shared loopback application setup, isolated runtime storage and existing audio fixtures.
+
 use once_cell::sync::Lazy;
 use std::path::PathBuf;
 use streaming_engine::{
-    config::{CacheSettings, FilesystemCacheSettings, StorageSettings, get_configuration},
+    config::{
+        CacheSettings, FilesystemCacheSettings, Settings, StorageSettings, get_configuration,
+    },
     startup::Application,
     telemetry::{get_subscriber, init_subscriber},
 };
@@ -34,6 +38,16 @@ pub struct TestApp {
     _tmp_dir: tempfile::TempDir,
 }
 
+impl TestApp {
+    pub fn cache_dir(&self) -> PathBuf {
+        self._tmp_dir.path().join("cache")
+    }
+
+    pub fn result_dir(&self) -> PathBuf {
+        self._tmp_dir.path().join("results")
+    }
+}
+
 impl Drop for TestApp {
     fn drop(&mut self) {
         self.server_handle.abort();
@@ -41,6 +55,17 @@ impl Drop for TestApp {
 }
 
 pub async fn spawn_app() -> TestApp {
+    spawn_app_with_unsafe(true).await
+}
+
+pub async fn spawn_app_with_unsafe(allow_unsafe_urls: bool) -> TestApp {
+    spawn_app_with_config(allow_unsafe_urls, |_| {}).await
+}
+
+pub async fn spawn_app_with_config(
+    allow_unsafe_urls: bool,
+    configure: impl FnOnce(&mut Settings),
+) -> TestApp {
     Lazy::force(&TRACING);
 
     // Each test server gets its own temp directory so parallel tests
@@ -50,15 +75,20 @@ pub async fn spawn_app() -> TestApp {
     let configuration = {
         let mut c = get_configuration().expect("Failed to read configuration");
         c.port = 0;
+        c.application.host = "127.0.0.1".into();
+        c.application.hmac_secret = "test-only-secret-with-at-least-32-bytes".to_string().into();
+        c.application.allow_unsafe_urls = allow_unsafe_urls;
         c.application.clear_on_startup = false;
         c.cache = CacheSettings::Filesystem(FilesystemCacheSettings {
             base_dir: tmp_dir.path().join("cache").to_str().unwrap().into(),
-            ..Default::default()
+            // Derived Default sets this to zero, immediately evicting every response.
+            max_size_mb: 64,
         });
         c.result_storage = Some(StorageSettings {
             base_dir: tmp_dir.path().join("results").to_str().unwrap().into(),
             ..Default::default()
         });
+        configure(&mut c);
         c
     };
 
@@ -77,6 +107,8 @@ pub async fn spawn_app() -> TestApp {
     });
 
     let client = reqwest::Client::builder()
+        .no_proxy()
+        .timeout(std::time::Duration::from_secs(20))
         .redirect(reqwest::redirect::Policy::none())
         .build()
         .unwrap();

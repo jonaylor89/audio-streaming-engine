@@ -12,6 +12,17 @@ use std::slice;
 
 const AVIO_BUFFER_SIZE: usize = 32 * 1024; // 32KB buffer
 
+/// Source bytes are already fetched: demuxers may not open secondary files/URLs.
+unsafe extern "C" fn deny_secondary_input(
+    _context: *mut AVFormatContext,
+    _io: *mut *mut AVIOContext,
+    _url: *const std::os::raw::c_char,
+    _flags: c_int,
+    _options: *mut *mut AVDictionary,
+) -> c_int {
+    -1
+}
+
 /// Read buffer for in-memory input.
 pub struct ReadBuffer {
     data: bytes::Bytes,
@@ -160,7 +171,10 @@ impl InputContext {
         }
 
         // Attach AVIO to format context
-        unsafe { (*format).pb = avio };
+        unsafe {
+            (*format).pb = avio;
+            (*format).io_open = Some(deny_secondary_input);
+        }
 
         // Open input (probe format from content)
         let ret = unsafe {

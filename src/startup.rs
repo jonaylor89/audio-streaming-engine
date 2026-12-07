@@ -36,7 +36,6 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
 use tokio::net::TcpListener;
-use tower_http::cors::CorsLayer;
 use tower_http::trace::TraceLayer;
 use tracing::{debug, info, info_span};
 
@@ -47,6 +46,18 @@ pub struct Application {
 
 impl Application {
     pub async fn build(config: Settings) -> Result<Self> {
+        let secret = config.application.hmac_secret.expose_secret();
+        color_eyre::eyre::ensure!(
+            secret.len() >= 32 && secret != "change-me-to-a-real-secret",
+            "Set APP_APPLICATION__HMAC_SECRET to a random secret of at least 32 bytes"
+        );
+        if config.application.allow_unsafe_urls || config.application.allow_private_remote_urls {
+            let host: std::net::IpAddr = config.application.host.parse()?;
+            color_eyre::eyre::ensure!(
+                host.is_loopback(),
+                "Unsafe URLs and private remote sources require a loopback listener"
+            );
+        }
         let address = format!("{}:{}", config.application.host, config.port);
         println!("Server started at {}\n", &address);
         let listener = TcpListener::bind(address).await.wrap_err(
@@ -54,19 +65,10 @@ impl Application {
         )?;
         let port = listener.local_addr()?.port();
 
-        let web_ui = config.application.web_ui;
+        // The development UI cannot safely hold a server signing secret.
+        let web_ui = config.application.web_ui && config.application.allow_unsafe_urls;
 
         let environment = std::env::var("APP_ENVIRONMENT").unwrap_or_else(|_| "local".into());
-
-        if config.application.hmac_secret.expose_secret() == "this-is-a-secret" {
-            if environment == "local" {
-                tracing::info!("using default HMAC secret (fine for local development)");
-            } else {
-                tracing::warn!(
-                    "⚠️  HMAC secret is set to the default value. This is insecure for any non-local deployment. Set APP_APPLICATION__HMAC_SECRET to a strong random value."
-                );
-            }
-        }
 
         if environment == "localhost" {
             tracing::info!(
@@ -145,6 +147,7 @@ impl Application {
             remote,
             web_config,
             hmac_secret: config.application.hmac_secret.clone(),
+            allow_unsafe_urls: config.application.allow_unsafe_urls,
             inflight: Arc::new(InflightTracker::new()),
             max_source_size,
         };
@@ -254,8 +257,7 @@ async fn run(
         .route(
             "/api-schema",
             get(crate::routes::openapi::get_openapi_schema),
-        )
-        .route("/params/{*streamingpath}", get(params));
+        );
 
     if web_ui {
         info!("web UI enabled at /");
@@ -273,23 +275,33 @@ async fn run(
                 .route("/{*streamingpath}", get(streamingpath_handler))
                 .route_layer(middleware::from_fn_with_state(
                     state.clone(),
-                    auth_middleware,
+                    cache_middleware,
                 ))
+                // Last-added route layer runs first: authenticate cache hits too.
                 .route_layer(middleware::from_fn_with_state(
                     state.clone(),
-                    cache_middleware,
+                    auth_middleware,
                 )),
         )
         .merge(
             Router::new()
                 .route("/stream/{*streamingpath}", get(stream_handler))
+                .route("/params/{*streamingpath}", get(params))
                 .route_layer(middleware::from_fn_with_state(
                     state.clone(),
                     auth_middleware,
                 )),
         )
-        // Allow all origins for CORS - this is an open streaming server with custom auth/rate limiting
-        .layer(CorsLayer::permissive())
+        .layer(middleware::from_fn(
+            |req: Request, next: middleware::Next| async move {
+                let mut response = next.run(req).await;
+                response.headers_mut().insert(
+                    axum::http::header::X_CONTENT_TYPE_OPTIONS,
+                    axum::http::HeaderValue::from_static("nosniff"),
+                );
+                response
+            },
+        ))
         .layer(
             TraceLayer::new_for_http().make_span_with(|request: &Request<_>| {
                 // Log the matched route's path (with placeholders not filled in).

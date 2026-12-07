@@ -16,7 +16,7 @@
 //! - `Content-Length`: exact byte count
 //! - `Accept-Ranges: bytes`
 //! - `Content-Disposition: inline`
-//! - `Access-Control-Allow-Origin: *`
+//! - No implicit `Access-Control-Allow-Origin`
 //! - `Cache-Control: no-cache`
 //! - Range requests → `206 Partial Content` + `Content-Range`
 
@@ -60,8 +60,8 @@ fn assert_common_audio_headers(response: &reqwest::Response, context: &str) {
         headers
             .get(reqwest::header::ACCESS_CONTROL_ALLOW_ORIGIN)
             .and_then(|v| v.to_str().ok()),
-        Some("*"),
-        "{context}: missing or wrong Access-Control-Allow-Origin"
+        None,
+        "{context}: cross-origin access must not be enabled implicitly"
     );
 
     assert_eq!(

@@ -31,6 +31,8 @@ pub struct ApplicationSettings {
     #[serde(alias = "HOST")]
     pub host: String,
     pub hmac_secret: SecretString,
+    /// Development only; startup rejects this on non-loopback listeners.
+    pub allow_unsafe_urls: bool,
     pub web_ui: bool,
     pub clear_on_startup: bool,
     /// Allow remote sources on loopback, private and link-local addresses.
@@ -44,7 +46,8 @@ impl Default for ApplicationSettings {
     fn default() -> Self {
         Self {
             host: String::from("127.0.0.1"),
-            hmac_secret: SecretString::from("this-is-a-secret".to_string()),
+            hmac_secret: SecretString::from(String::new()),
+            allow_unsafe_urls: false,
             web_ui: false,
             clear_on_startup: false,
             allow_private_remote_urls: false,

@@ -2,6 +2,14 @@
 
 MCP (Model Context Protocol) server for [streaming-engine](https://github.com/jonaylor89/audio-streaming-engine/tree/main/streaming-engine) - Connect LLMs like Claude to your audio processing server.
 
+## Required signing configuration
+
+Set `STREAMING_ENGINE_HMAC_SECRET` in the MCP process environment to the same
+random secret (at least 32 bytes) configured as `APP_APPLICATION__HMAC_SECRET`
+on the engine. This is required for local and deployed engines; tools now use
+signed URLs, not `/unsafe`. Store the secret in trusted process configuration,
+never in tool arguments. Existing unsigned integrations must be updated.
+
 ## Installation
 
 Clone the repository and set up the MCP server:
@@ -29,7 +37,8 @@ Add this to your Claude Desktop config:
         "/path/to/audio-streaming-engine/mcp-server/cli.js"
       ],
       "env": {
-        "STREAMING_ENGINE_SERVER_URL": "http://localhost:8080"
+        "STREAMING_ENGINE_SERVER_URL": "http://localhost:8080",
+        "STREAMING_ENGINE_HMAC_SECRET": "<engine-signing-secret>"
       }
     }
   }
@@ -46,7 +55,8 @@ Add this to your Claude Desktop config:
         "/path/to/audio-streaming-engine/mcp-server/cli.js"
       ],
       "env": {
-        "STREAMING_ENGINE_SERVER_URL": "https://your-streaming-engine-server.run.app"
+        "STREAMING_ENGINE_SERVER_URL": "https://your-streaming-engine-server.run.app",
+        "STREAMING_ENGINE_HMAC_SECRET": "<engine-signing-secret>"
       }
     }
   }

@@ -1,6 +1,7 @@
 application:
   host: 127.0.0.1
-  hmac_secret: "this-is-a-secret"
+  # Required: inject APP_APPLICATION__HMAC_SECRET (at least 32 random bytes).
+  hmac_secret: ""
 
 storage:
   base_dir: "uploads"

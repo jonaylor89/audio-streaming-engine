@@ -158,6 +158,7 @@ fn collect_filters(params: &Params) -> Option<String> {
 
 #[instrument(skip(input, params))]
 pub async fn process_audio(input: &AudioBuffer, params: &Params) -> Result<AudioBuffer> {
+    params.validate_security()?;
     if is_passthrough_request(input, params) {
         return Ok(input.clone());
     }
@@ -212,6 +213,7 @@ pub async fn process_audio_streaming(
     params: &Params,
     permit: tokio::sync::OwnedSemaphorePermit,
 ) -> Result<Pin<Box<dyn Stream<Item = Result<Bytes>> + Send>>> {
+    params.validate_security()?;
     if is_passthrough_request(input, params) {
         let bytes = input.clone().into_bytes();
         return Ok(Box::pin(futures::stream::once(async move { Ok(bytes) })));

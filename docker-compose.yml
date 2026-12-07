@@ -4,13 +4,15 @@ services:
     ports:
       - "8080:8080"
     volumes:
-      - ./uploads:/app/uploads
+      - ./uploads:/app/uploads:ro
       - cache:/app/cache
       - results:/app/results
     environment:
       - APP_ENVIRONMENT=docker
       - APP_APPLICATION__HOST=0.0.0.0
-      - APP_APPLICATION__WEB_UI=true
+      - APP_APPLICATION__WEB_UI=false
+      - APP_APPLICATION__HMAC_SECRET=${APP_APPLICATION__HMAC_SECRET:?Set a random signing secret of at least 32 bytes}
+      - APP_RESULT_STORAGE__BASE_DIR=/app/results
       - PORT=8080
     depends_on:
       redis:
@@ -18,8 +20,6 @@ services:
 
   redis:
     image: redis:7-alpine
-    ports:
-      - "6379:6379"
     volumes:
       - redis-data:/data
     healthcheck:

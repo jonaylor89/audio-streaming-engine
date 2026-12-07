@@ -2,14 +2,11 @@ use crate::blob::AudioBuffer;
 use crate::storage::AudioStorage;
 use crate::storage::backend::ByteStream;
 use crate::streamingpath::normalize::{SafeCharsType, normalize};
-use crate::utils::write_atomic;
 use async_trait::async_trait;
 use color_eyre::Result;
 use std::path::{Path, PathBuf};
-use tokio::fs;
 use tokio::fs::File;
 use tokio_util::io::ReaderStream;
-use tracing::debug;
 
 #[derive(Debug, Clone)]
 pub struct FileStorage {
@@ -20,75 +17,122 @@ pub struct FileStorage {
 
 #[async_trait]
 impl AudioStorage for FileStorage {
-    #[tracing::instrument(skip(self))]
     async fn get(&self, key: &str) -> Result<AudioBuffer> {
-        let full_path = self.get_full_path(key);
-        if let Some(p) = full_path.to_str() {
-            debug!("full path {}", p);
-        }
-
-        // One blocking-pool hop for the whole read; reading through
-        // `tokio::fs::File` costs a hop per chunk.
-        let buffer = fs::read(&full_path).await?;
-        Ok(AudioBuffer::from_bytes(buffer))
+        let storage = self.clone();
+        let key = key.to_owned();
+        tokio::task::spawn_blocking(move || {
+            use std::io::Read;
+            let (root, key) = storage.confined_path(&key)?;
+            let mut bytes = Vec::new();
+            root.open(key)?.read_to_end(&mut bytes)?;
+            Ok(AudioBuffer::from_bytes(bytes))
+        })
+        .await?
     }
 
-    #[tracing::instrument(skip(self, blob))]
     async fn put(&self, key: &str, blob: &AudioBuffer) -> Result<()> {
-        let full_path = self.get_full_path(key);
-        if let Some(p) = full_path.to_str() {
-            debug!("full path {}", p);
-        }
-
-        write_atomic(full_path, blob.bytes()).await?;
-        Ok(())
+        let storage = self.clone();
+        let key = key.to_owned();
+        let bytes = blob.clone().into_bytes();
+        tokio::task::spawn_blocking(move || {
+            use std::io::Write;
+            let (root, key) = storage.confined_path(&key)?;
+            let parent = key.parent().unwrap_or(Path::new(""));
+            root.create_dir_all(parent)?;
+            let temp = parent.join(format!(".{}.tmp", rand::random::<u128>()));
+            let result = (|| -> Result<()> {
+                let mut options = cap_std::fs::OpenOptions::new();
+                options.write(true).create_new(true);
+                let mut file = root.open_with(&temp, &options)?;
+                file.write_all(&bytes)?;
+                file.sync_all()?;
+                root.rename(&temp, &root, &key)?;
+                Ok(())
+            })();
+            if result.is_err() {
+                let _ = root.remove_file(&temp);
+            }
+            result
+        })
+        .await?
     }
 
-    #[tracing::instrument(skip(self))]
     async fn delete(&self, key: &str) -> Result<()> {
-        let full_path = self.get_full_path(key);
-        if let Some(p) = full_path.to_str() {
-            debug!("full path {}", p);
-        }
-
-        tokio::fs::remove_file(full_path).await?;
-        Ok(())
+        let storage = self.clone();
+        let key = key.to_owned();
+        tokio::task::spawn_blocking(move || {
+            let (root, key) = storage.confined_path(&key)?;
+            root.remove_file(key)?;
+            Ok(())
+        })
+        .await?
     }
 
-    #[tracing::instrument(skip(self))]
     async fn get_stream(&self, key: &str) -> Result<ByteStream> {
-        let full_path = self.get_full_path(key);
-        if let Some(p) = full_path.to_str() {
-            debug!("streaming full path {}", p);
-        }
-
-        let file = File::open(full_path).await?;
-        let stream = ReaderStream::new(file);
+        let storage = self.clone();
+        let key = key.to_owned();
+        let file = tokio::task::spawn_blocking(move || -> Result<std::fs::File> {
+            let (root, key) = storage.confined_path(&key)?;
+            Ok(root.open(key)?.into_std())
+        })
+        .await??;
+        let stream = ReaderStream::new(File::from_std(file));
         Ok(Box::pin(futures::stream::StreamExt::map(stream, |r| {
             r.map_err(|e| e.into())
         })))
     }
 
-    #[tracing::instrument(skip(self))]
     async fn list(&self) -> Result<Vec<String>> {
-        let dir = self.base_dir.join(Path::new(&self.path_prefix));
-        let mut keys = Vec::new();
-        if fs::metadata(&dir).await.is_ok_and(|m| m.is_dir()) {
-            let mut entries = tokio::fs::read_dir(&dir).await?;
-            while let Some(entry) = entries.next_entry().await? {
-                if entry.file_type().await?.is_file()
+        let storage = self.clone();
+        tokio::task::spawn_blocking(move || {
+            let (root, _) = storage.confined_path("list-placeholder")?;
+            let mut keys = Vec::new();
+            for entry in root.entries()? {
+                let entry = entry?;
+                if entry.file_type()?.is_file()
                     && let Some(name) = entry.file_name().to_str()
                 {
-                    keys.push(name.to_string());
+                    keys.push(name.to_owned());
                 }
             }
-        }
-        keys.sort();
-        Ok(keys)
+            keys.sort();
+            Ok(keys)
+        })
+        .await?
     }
 }
 
 impl FileStorage {
+    /// Resolve every operation relative to an OS-backed directory capability.
+    /// cap-std confines symlink resolution too, avoiding canonicalize/open races.
+    fn confined_path(&self, key: &str) -> Result<(cap_std::fs::Dir, PathBuf)> {
+        use std::path::Component;
+        let safe_key = normalize(key, &self.safe_chars);
+        for value in [key, safe_key.as_str(), self.path_prefix.as_str()] {
+            color_eyre::eyre::ensure!(
+                !value.contains('\\')
+                    && !value.contains('\0')
+                    && Path::new(value)
+                        .components()
+                        .all(|c| matches!(c, Component::Normal(_))),
+                "Storage keys must be relative paths without traversal"
+            );
+        }
+        color_eyre::eyre::ensure!(!key.is_empty(), "Empty storage key");
+        std::fs::create_dir_all(&self.base_dir)?;
+        let base =
+            cap_std::fs::Dir::open_ambient_dir(&self.base_dir, cap_std::ambient_authority())?;
+        if !self.path_prefix.is_empty() {
+            base.create_dir_all(&self.path_prefix)?;
+        }
+        let root = if self.path_prefix.is_empty() {
+            base
+        } else {
+            base.open_dir(&self.path_prefix)?
+        };
+        Ok((root, PathBuf::from(safe_key)))
+    }
+
     pub fn new(base_dir: PathBuf, path_prefix: String, safe_chars: SafeCharsType) -> Self {
         FileStorage {
             base_dir,

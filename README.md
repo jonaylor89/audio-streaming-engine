@@ -4,10 +4,45 @@ On-the-fly audio processing server. Think [Thumbor](https://github.com/thumbor/t
 
 Process audio files through URL parameters — apply effects, convert formats, slice, reverse, and stream the result back in real time.
 
+## Security and deployment
+
+Set `APP_APPLICATION__HMAC_SECRET` to a random secret of at least 32 bytes
+(`openssl rand -hex 32`). Startup fails without it. Never expose a signing
+service or the secret to untrusted clients.
+
+Production URLs are `/{signature}/{source}?{query}`. The signature is hex
+HMAC-SHA256 over the **exact percent-encoded source path plus query string**,
+excluding the signature and route prefix; omit `?` when there is no query.
+Query order is significant. The same convention applies to `/meta`, `/params`,
+`/stream`, and `/thumbnail`. This replaces signing reserialized Params.
+Existing signed URLs may need regeneration.
+
+`/unsafe` is disabled by default. To use the development examples below, enable
+`APP_APPLICATION__ALLOW_UNSAFE_URLS=true` on a loopback listener only.
+The UI and `/list` are available only in that development mode.
+**Do not expose development mode through a proxy or tunnel.**
+Private-remote-source overrides also require loopback binding.
+Cross-origin browser access is no longer implicitly enabled.
+
+The MCP server requires `STREAMING_ENGINE_HMAC_SECRET` with the same value as the
+engine's secret. Docker runs as UID/GID 10001; ensure mounted cache/results
+directories are writable by that UID. Source uploads are mounted read-only.
+Configure result storage separately from sources; Compose and the image do so.
+
+Before upgrading, purge existing response caches and generated results, rotate
+any previously deployed signing secret, and investigate possible file disclosure.
+See [SECURITY_AUDIT.md](SECURITY_AUDIT.md) for remaining risks and
+[the live verification report](docs/security-verification.md) for cleared findings.
+Run the security integration tests with `cargo test --test api security`.
+The optional MCP end-to-end test requires Node.js and `npm ci --prefix mcp-server`;
+run it with `cargo test --test api security_mcp -- --ignored`.
+
 ## Quick Start
 
 ```sh
-# Default build with filesystem storage
+# Local development only (binds to 127.0.0.1)
+export APP_APPLICATION__HMAC_SECRET=$(openssl rand -hex 32)
+export APP_APPLICATION__ALLOW_UNSAFE_URLS=true
 cargo run
 
 # Process audio via URL

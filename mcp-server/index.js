@@ -7,9 +7,25 @@ import {
   ListToolsRequestSchema,
 } from "@modelcontextprotocol/sdk/types.js";
 import axios from "axios";
+import { createHmac } from "node:crypto";
 
 // Default server configuration
 const DEFAULT_SERVER_URL = process.env.STREAMING_ENGINE_SERVER_URL || "http://localhost:8080";
+
+// Never put the secret into tool responses or URLs.
+function signedUrl(audioName, query = "", route = "") {
+  const secret = process.env.STREAMING_ENGINE_HMAC_SECRET;
+  if (!secret || Buffer.byteLength(secret) < 32) {
+    throw new Error("Set STREAMING_ENGINE_HMAC_SECRET to the engine signing secret (at least 32 bytes)");
+  }
+  if (audioName.split(/[\\/]/).some(part => part === ".." || part === ".")
+      || audioName.includes("\0") || audioName.startsWith("/")) {
+    throw new Error("Invalid audio source path");
+  }
+  const path = encodeURIComponent(audioName) + (query ? `?${query}` : "");
+  const signature = createHmac("sha256", secret).update(path).digest("hex");
+  return `${DEFAULT_SERVER_URL}${route}/${signature}/${path}`;
+}
 
 class StreamingEngineMCPServer {
   constructor() {
@@ -252,7 +268,7 @@ class StreamingEngineMCPServer {
   async processAudio(args) {
     const { audio_name } = args;
     const queryParams = this.buildQueryParams(args);
-    const url = `${DEFAULT_SERVER_URL}/unsafe/${encodeURIComponent(audio_name)}${queryParams ? `?${queryParams}` : ""}`;
+    const url = signedUrl(audio_name, queryParams);
 
     try {
       const response = await axios.get(url, {
@@ -283,7 +299,7 @@ class StreamingEngineMCPServer {
   async previewParams(args) {
     const { audio_name } = args;
     const queryParams = this.buildQueryParams(args);
-    const url = `${DEFAULT_SERVER_URL}/params/unsafe/${encodeURIComponent(audio_name)}${queryParams ? `?${queryParams}` : ""}`;
+    const url = signedUrl(audio_name, queryParams, "/params");
 
     try {
       const response = await axios.get(url);
@@ -303,7 +319,7 @@ class StreamingEngineMCPServer {
 
   async getAudioMetadata(args) {
     const { audio_name } = args;
-    const url = `${DEFAULT_SERVER_URL}/meta/unsafe/${encodeURIComponent(audio_name)}`;
+    const url = signedUrl(audio_name, "", "/meta");
 
     try {
       const response = await axios.get(url, {

@@ -27,6 +27,7 @@ pub struct AppStateDyn {
     pub remote: Arc<RemoteFetcher>,
     pub web_config: Option<WebConfig>,
     pub hmac_secret: SecretString,
+    pub allow_unsafe_urls: bool,
     pub inflight: Arc<InflightTracker>,
     pub max_source_size: usize,
 }

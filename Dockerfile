@@ -149,6 +149,12 @@ ENV APP_ENVIRONMENT=production
 
 # Cloud Run expects the app to listen on 0.0.0.0:$PORT
 ENV APP_APPLICATION__HOST=0.0.0.0
+ENV APP_RESULT_STORAGE__BASE_DIR=/app/results
+
+RUN groupadd --gid 10001 streaming && useradd --uid 10001 --gid streaming --no-create-home streaming \
+    && mkdir -p /app/uploads /app/cache /app/results \
+    && chown -R streaming:streaming /app/uploads /app/cache /app/results
+USER 10001:10001
 
 # Health check for Cloud Run
 HEALTHCHECK --interval=30s --timeout=10s --start-period=5s --retries=3 \

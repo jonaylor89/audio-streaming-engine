@@ -50,6 +50,7 @@ where
         let params = Params::from_path(path.to_string(), query_params)
             .map_err(|e| crate::utils::e400(eyre!("Failed to parse params: {}", e)))?;
 
+        params.validate_security().map_err(crate::utils::e400)?;
         Ok(params)
     }
 }
@@ -149,7 +150,7 @@ pub struct Params {
 
 impl Display for Params {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        let query_params = self.to_query();
+        let query_params: std::collections::BTreeMap<_, _> = self.to_query().into_iter().collect();
         let query_str = query_params
             .iter()
             .flat_map(|(k, v)| {
@@ -190,6 +191,121 @@ impl FromStr for Params {
 }
 
 impl Params {
+    /// Validate untrusted parameters before cache lookup or native processing.
+    pub fn validate_security(&self) -> Result<()> {
+        use color_eyre::eyre::ensure;
+        if !self.key.starts_with("http://") && !self.key.starts_with("https://") {
+            ensure!(
+                !self.key.contains('\\')
+                    && !self.key.contains('\0')
+                    && !std::path::Path::new(&self.key).is_absolute()
+                    && !self.key.split('/').any(|s| s == ".." || s == "."),
+                "Invalid local source path"
+            );
+        }
+        for (name, value, min, max) in [
+            ("speed", self.speed, 0.5, 2.0),
+            ("volume", self.volume, 0.0, 16.0),
+            ("duration", self.duration, 0.001, 3600.0),
+            ("start_time", self.start_time, 0.0, 86400.0),
+            ("fade_in", self.fade_in, 0.0, 3600.0),
+            ("fade_out", self.fade_out, 0.0, 3600.0),
+            ("cross_fade", self.cross_fade, 0.0, 3600.0),
+            ("normalize_level", self.normalize_level, -70.0, -5.0),
+            ("lowpass", self.lowpass, 1.0, 96000.0),
+            ("highpass", self.highpass, 1.0, 96000.0),
+            ("bass", self.bass, -40.0, 40.0),
+            ("treble", self.treble, -40.0, 40.0),
+            ("quality", self.quality, 0.0, 10.0),
+        ] {
+            if let Some(v) = value {
+                ensure!(v.is_finite() && (min..=max).contains(&v), "Invalid {name}");
+            }
+        }
+        for (name, value, min, max) in [
+            ("sample_rate", self.sample_rate, 8000, 192000),
+            ("channels", self.channels, 1, 8),
+            ("bit_rate", self.bit_rate, 8, 512),
+            ("bit_depth", self.bit_depth, 8, 32),
+            ("compression_level", self.compression_level, 0, 12),
+        ] {
+            if let Some(v) = value {
+                ensure!((min..=max).contains(&v), "Invalid {name}");
+            }
+        }
+        ensure!(
+            self.custom_options.as_ref().is_none_or(|v| v.is_empty()),
+            "Custom FFmpeg options are not supported"
+        );
+        self.validate_filter_policy(32, &[])?;
+        Ok(())
+    }
+
+    /// Only permit linear audio filters and a restricted argument alphabet.
+    /// No escaping, graph labels, file names, expressions or secondary inputs.
+    pub fn validate_filter_policy(&self, max_ops: usize, disabled: &[String]) -> Result<()> {
+        use color_eyre::eyre::ensure;
+        let filters = self.collect_filters();
+        let implicit_reverse = self.fade_out.is_some() && self.duration.is_none();
+        ensure!(
+            filters.len() + if implicit_reverse { 2 } else { 0 } <= max_ops,
+            "Too many filter operations"
+        );
+        ensure!(
+            !implicit_reverse || !disabled.iter().any(|f| f == "areverse"),
+            "Audio filter is disabled"
+        );
+        let mut tempo = 1.0;
+        for filter in filters {
+            let (name, args) = filter.split_once('=').unwrap_or((&filter, ""));
+            ensure!(
+                [
+                    "anull",
+                    "atempo",
+                    "areverse",
+                    "volume",
+                    "loudnorm",
+                    "lowpass",
+                    "highpass",
+                    "bandpass",
+                    "bass",
+                    "treble",
+                    "aecho",
+                    "chorus",
+                    "flanger",
+                    "aphaser",
+                    "tremolo",
+                    "acompressor",
+                    "anlmdn",
+                    "afade",
+                ]
+                .contains(&name),
+                "Unsupported audio filter"
+            );
+            if name == "atempo" {
+                let value: f64 = args.parse()?;
+                ensure!(
+                    value.is_finite() && (0.5..=2.0).contains(&value),
+                    "Invalid tempo"
+                );
+                tempo *= value;
+                ensure!((0.125..=8.0).contains(&tempo), "Excessive combined tempo");
+            }
+            ensure!(
+                !disabled.iter().any(|f| f == name),
+                "Audio filter is disabled"
+            );
+            ensure!(
+                args.len() <= 512
+                    && args
+                        .bytes()
+                        .all(|b| b.is_ascii_alphanumeric() || b"_:.=+-|".contains(&b)),
+                "Invalid audio filter arguments"
+            );
+        }
+        Ok(())
+    }
+
     fn key_from_path(path: &str) -> Result<String> {
         let raw_key = path
             .trim_start_matches('/')
