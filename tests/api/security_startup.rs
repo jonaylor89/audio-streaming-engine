@@ -28,6 +28,17 @@ async fn startup_refuses(secret: &str, application: serde_json::Value, expected:
         .env("APP_APPLICATION__HMAC_SECRET", secret)
         .stdin(Stdio::null())
         .kill_on_drop(true);
+    // CI's downloaded shared FFmpeg libraries are outside the system search path.
+    // Preserve loader configuration without inheriting application settings.
+    for variable in [
+        "LD_LIBRARY_PATH",
+        "DYLD_LIBRARY_PATH",
+        "DYLD_FALLBACK_LIBRARY_PATH",
+    ] {
+        if let Some(value) = std::env::var_os(variable) {
+            command.env(variable, value);
+        }
+    }
     let output = timeout(Duration::from_secs(10), command.output())
         .await
         .expect("insecure startup must exit, not open a listener")

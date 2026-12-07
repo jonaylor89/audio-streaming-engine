@@ -16,5 +16,7 @@ doctest = false
 libc = "0.2"
 
 [build-dependencies]
-bindgen = "0.70"
+# LLVM 22 can resolve a type to its forward declaration; older bindgen
+# emits opaque structs instead of the complete FFmpeg layouts.
+bindgen = "0.72.1"
 pkg-config = "0.3"

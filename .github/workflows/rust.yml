@@ -15,9 +15,9 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        # 8.1 is what the Docker image ships; 9.0 is the current release
-        # (and what Homebrew installs).
-        ffmpeg: ["8.1", "9.0"]
+        # 8.1 is what the Docker image ships; the prebuilt latest release
+        # currently publishes the 9.x branch as 9.1 (not 9.0).
+        ffmpeg: ["8.1", "9.1"]
     name: build (FFmpeg ${{ matrix.ffmpeg }})
 
     steps:
