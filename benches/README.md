@@ -45,7 +45,7 @@ Benchmarks that hit FFmpeg use real audio files from `uploads/`:
 
 ## Notes
 
-- Processing benchmarks are annotated with `ignore = cfg!(codspeed)` so they run
-  locally but are skipped in CI CodSpeed mode (they're too slow for wall-clock instrumentation).
+- All benchmark suites run locally with plain Divan; no hosted benchmark service
+  or upload token is required.
 - FFmpeg log level is set to `AV_LOG_ERROR` at init to suppress noisy warnings
   (e.g. `mp3float` timestamp messages).

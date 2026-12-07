@@ -65,7 +65,7 @@ fn rt() -> tokio::runtime::Runtime {
 mod passthrough {
     use super::*;
 
-    #[divan::bench(ignore = cfg!(codspeed))]
+    #[divan::bench]
     fn mp3_passthrough(bencher: Bencher<'_, '_>) {
         let proc = processor(1);
         let rt = rt();
@@ -84,7 +84,7 @@ mod passthrough {
         });
     }
 
-    #[divan::bench(ignore = cfg!(codspeed))]
+    #[divan::bench]
     fn wav_passthrough(bencher: Bencher<'_, '_>) {
         let proc = processor(1);
         let rt = rt();
@@ -119,7 +119,7 @@ mod tags_only {
         }
     }
 
-    #[divan::bench(ignore = cfg!(codspeed))]
+    #[divan::bench]
     fn packet_copy(bencher: Bencher<'_, '_>) {
         let proc = processor(1);
         let rt = rt();
@@ -135,7 +135,7 @@ mod tags_only {
         });
     }
 
-    #[divan::bench(ignore = cfg!(codspeed))]
+    #[divan::bench]
     fn reencode_baseline(bencher: Bencher<'_, '_>) {
         let proc = processor(1);
         let rt = rt();
@@ -159,7 +159,7 @@ mod tags_only {
 mod transcode {
     use super::*;
 
-    #[divan::bench(ignore = cfg!(codspeed))]
+    #[divan::bench]
     fn mp3_to_wav(bencher: Bencher<'_, '_>) {
         let proc = processor(1);
         let rt = rt();
@@ -181,7 +181,7 @@ mod transcode {
         });
     }
 
-    #[divan::bench(ignore = cfg!(codspeed))]
+    #[divan::bench]
     fn wav_to_mp3(bencher: Bencher<'_, '_>) {
         let proc = processor(1);
         let rt = rt();
@@ -208,7 +208,7 @@ mod transcode {
 mod filters {
     use super::*;
 
-    #[divan::bench(ignore = cfg!(codspeed))]
+    #[divan::bench]
     fn volume_only(bencher: Bencher<'_, '_>) {
         let proc = processor(1);
         let rt = rt();
@@ -229,7 +229,7 @@ mod filters {
         });
     }
 
-    #[divan::bench(ignore = cfg!(codspeed))]
+    #[divan::bench]
     fn eq_chain(bencher: Bencher<'_, '_>) {
         let proc = processor(1);
         let rt = rt();
@@ -252,7 +252,7 @@ mod filters {
         });
     }
 
-    #[divan::bench(ignore = cfg!(codspeed))]
+    #[divan::bench]
     fn full_chain(bencher: Bencher<'_, '_>) {
         let proc = processor(1);
         let rt = rt();
@@ -296,7 +296,7 @@ mod streaming_vs_buffered {
         }
     }
 
-    #[divan::bench(ignore = cfg!(codspeed))]
+    #[divan::bench]
     fn buffered_total(bencher: Bencher<'_, '_>) {
         let proc = Arc::new(processor(2));
         let rt = rt();
@@ -313,7 +313,7 @@ mod streaming_vs_buffered {
         });
     }
 
-    #[divan::bench(ignore = cfg!(codspeed))]
+    #[divan::bench]
     fn streaming_drain(bencher: Bencher<'_, '_>) {
         let proc = Arc::new(processor(2));
         let rt = rt();
@@ -335,7 +335,7 @@ mod streaming_vs_buffered {
         });
     }
 
-    #[divan::bench(ignore = cfg!(codspeed))]
+    #[divan::bench]
     fn streaming_ttfb(bencher: Bencher<'_, '_>) {
         let proc = Arc::new(processor(2));
         let rt = rt();
@@ -462,7 +462,7 @@ mod pipeline {
     }
 
     /// Buffered cold path: storage fetch → process() → result store.
-    #[divan::bench(ignore = cfg!(codspeed), args = SCENARIOS)]
+    #[divan::bench(args = SCENARIOS)]
     fn cold_buffered(bencher: Bencher<'_, '_>, scenario: Scenario) {
         let dir = tempfile::tempdir().unwrap();
         let h = setup(dir.path());
@@ -483,7 +483,7 @@ mod pipeline {
 
     /// Streaming cold path: storage fetch → process_streaming() (drain all
     /// chunks) → reassemble → result store.
-    #[divan::bench(ignore = cfg!(codspeed), args = SCENARIOS)]
+    #[divan::bench(args = SCENARIOS)]
     fn cold_streaming(bencher: Bencher<'_, '_>, scenario: Scenario) {
         let dir = tempfile::tempdir().unwrap();
         let h = setup(dir.path());
@@ -514,7 +514,7 @@ mod pipeline {
 
     /// Hot path: result storage hit — no FFmpeg.
     /// One representative scenario is enough; I/O dominates and is format-independent.
-    #[divan::bench(ignore = cfg!(codspeed))]
+    #[divan::bench]
     fn hot_request(bencher: Bencher<'_, '_>) {
         let dir = tempfile::tempdir().unwrap();
         let h = setup(dir.path());
@@ -561,7 +561,7 @@ mod streaming_input {
     }
 
     /// Baseline: buffered passthrough via storage.get() + clone
-    #[divan::bench(ignore = cfg!(codspeed))]
+    #[divan::bench]
     fn buffered_passthrough(bencher: Bencher<'_, '_>) {
         let dir = tempfile::tempdir().unwrap();
         let storage = setup_storage(dir.path());
@@ -576,7 +576,7 @@ mod streaming_input {
     }
 
     /// New: streaming passthrough via storage.get_stream() — drain all chunks
-    #[divan::bench(ignore = cfg!(codspeed))]
+    #[divan::bench]
     fn streaming_passthrough_drain(bencher: Bencher<'_, '_>) {
         let dir = tempfile::tempdir().unwrap();
         let storage = setup_storage(dir.path());
@@ -596,7 +596,7 @@ mod streaming_input {
     }
 
     /// TTFB: time to first byte via streaming input
-    #[divan::bench(ignore = cfg!(codspeed))]
+    #[divan::bench]
     fn streaming_passthrough_ttfb(bencher: Bencher<'_, '_>) {
         let dir = tempfile::tempdir().unwrap();
         let storage = setup_storage(dir.path());
@@ -619,7 +619,7 @@ mod streaming_input {
 mod thumbnail {
     use super::*;
 
-    #[divan::bench(ignore = cfg!(codspeed))]
+    #[divan::bench]
     fn decode_to_pcm(bencher: Bencher<'_, '_>) {
         let raw = fs::read(PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("uploads/sample1.mp3"))
             .unwrap();
@@ -629,7 +629,7 @@ mod thumbnail {
             .bench_values(|data| black_box(ffmpeg::decode_to_pcm(data).unwrap()));
     }
 
-    #[divan::bench(ignore = cfg!(codspeed))]
+    #[divan::bench]
     fn chroma(bencher: Bencher<'_, '_>) {
         let f = &*PCM;
         let hop = f.sample_rate as usize / 2;
@@ -637,7 +637,7 @@ mod thumbnail {
         bencher.bench(|| black_box(extract_chroma(black_box(&f.samples), f.sample_rate, hop)));
     }
 
-    #[divan::bench(ignore = cfg!(codspeed))]
+    #[divan::bench]
     fn ssm(bencher: Bencher<'_, '_>) {
         let f = &*PCM;
         let hop = f.sample_rate as usize / 2;
@@ -647,7 +647,7 @@ mod thumbnail {
         bencher.bench(|| black_box(build_ssm(black_box(&chroma_data), frames)));
     }
 
-    #[divan::bench(ignore = cfg!(codspeed))]
+    #[divan::bench]
     fn full_analyze(bencher: Bencher<'_, '_>) {
         let f = &*PCM;
         let config = ThumbnailConfig::default();
@@ -725,19 +725,19 @@ mod trim {
     }
 
     /// First 10s of a 10 min file.
-    #[divan::bench(ignore = cfg!(codspeed))]
+    #[divan::bench]
     fn clip_10s_at_start(bencher: Bencher<'_, '_>) {
         bench_trim(bencher, 0.0);
     }
 
     /// 10s from the middle of a 10 min file.
-    #[divan::bench(ignore = cfg!(codspeed))]
+    #[divan::bench]
     fn clip_10s_at_middle(bencher: Bencher<'_, '_>) {
         bench_trim(bencher, 300.0);
     }
 
     /// Last 10s of a 10 min file.
-    #[divan::bench(ignore = cfg!(codspeed))]
+    #[divan::bench]
     fn clip_10s_at_end(bencher: Bencher<'_, '_>) {
         bench_trim(bencher, 590.0);
     }
@@ -749,7 +749,7 @@ mod trim {
 mod concurrent_streaming {
     use super::*;
 
-    #[divan::bench(ignore = cfg!(codspeed))]
+    #[divan::bench]
     fn streams_per_cpu(bencher: Bencher<'_, '_>) {
         let n = num_cpus::get();
         let proc = Arc::new(processor(n));

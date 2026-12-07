@@ -10,7 +10,7 @@ Before diving into improvements, it's worth calling out what this project gets r
 
 - **Clear, compelling README pitch.** The Thumbor/Imagor analogy immediately communicates what this does and who it's for. The quick-start section lets someone go from clone to working request in under a minute.
 - **Excellent architecture documentation.** `docs/ARCHITECTURE.md` is detailed, accurate, and reads like a real engineering doc, not marketing. The request flow diagrams, memory profiles, and blocking thread budgets in `docs/PerformanceAudit.md` are the kind of thing most OSS projects never produce.
-- **Serious CI pipeline.** Separate workflows for build/test/lint, benchmarks (CodSpeed), and MCP integration. Benchmarks run on every PR — this is table-stakes for performance-sensitive infrastructure but rarely done.
+- **Serious CI pipeline.** Separate workflows for build/test/lint and MCP integration. Local Divan benchmark suites cover performance-sensitive infrastructure without a hosted benchmarking dependency.
 - **Well-factored storage abstraction.** The `AudioStorage` trait with filesystem/S3/GCS backends behind feature flags is clean and extensible. New storage backends can be added without touching core routing.
 - **Lean Docker image.** Multi-stage build with `cargo-chef`, static FFmpeg compiled with only the needed filters, minimal runtime base. This is production-grade.
 - **Native FFmpeg FFI.** Direct bindings instead of CLI subprocesses — the right architectural call for a performance-critical audio server.
